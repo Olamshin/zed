@@ -263,6 +263,9 @@
       "ctrl-y": "agent::AllowOnce",
       "ctrl-alt-a": "agent::OpenPermissionDropdown",
       "ctrl-alt-z": "agent::RejectOnce",
+      "ctrl-alt-r": "agent::StartReview",
+      "ctrl-]": "agent::NextReviewFile",
+      "ctrl-[": "agent::PrevReviewFile",
     },
   },
   {

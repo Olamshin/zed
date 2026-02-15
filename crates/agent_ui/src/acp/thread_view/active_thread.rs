@@ -763,9 +763,25 @@ impl AcpThreadView {
         .detach();
 
         let task = cx.spawn_in(window, async move |this, cx| {
-            let Some((contents, tracked_buffers)) = contents_task.await? else {
+            let Some((mut contents, tracked_buffers)) = contents_task.await? else {
                 return Ok(());
             };
+
+            // Inject review session context if active
+            let review_context = this.update(cx, |this, cx| {
+                this.workspace
+                    .upgrade()
+                    .and_then(|workspace| {
+                        let workspace = workspace.read(cx);
+                        let panel = workspace.panel::<AgentPanel>(cx)?;
+                        let session = panel.read(cx).review_session()?;
+                        session.read(cx).current_file_context()
+                    })
+            }).ok().flatten();
+
+            if let Some(context) = review_context {
+                contents.insert(0, context.into());
+            }
 
             let generation = this.update(cx, |this, cx| {
                 let generation = this.start_turn(cx);

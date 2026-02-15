@@ -16,12 +16,14 @@ use zed_actions::agent::{OpenClaudeAgentOnboardingModal, ReauthenticateAgent};
 
 use crate::ui::{AcpOnboardingModal, ClaudeCodeOnboardingModal};
 use crate::{
-    AddContextServer, AgentDiffPane, CopyThreadToClipboard, Follow, InlineAssistant,
-    LoadThreadFromClipboard, NewTextThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff,
-    OpenHistory, ResetTrialEndUpsell, ResetTrialUpsell, ToggleNavigationMenu, ToggleNewThreadMenu,
-    ToggleOptionsMenu,
+    AddContextServer, AgentDiffPane, CopyThreadToClipboard, EndReview, Follow, InlineAssistant,
+    LoadThreadFromClipboard, NewTextThread, NewThread, NextReviewFile, OpenActiveThreadAsMarkdown,
+    OpenAgentDiff, OpenHistory, PrevReviewFile, ResetTrialEndUpsell, ResetTrialUpsell, StartReview,
+    ToggleNavigationMenu, ToggleNewThreadMenu, ToggleOptionsMenu,
     acp::AcpServerView,
     agent_configuration::{AgentConfiguration, AssistantConfigurationEvent},
+    review_session::{ReviewSession, ReviewSessionEvent, ReviewStatus},
+    review_session_view::ReviewSessionView,
     slash_command::SlashCommandCompletionProvider,
     text_thread_editor::{AgentPanelDelegate, TextThreadEditor, make_lsp_adapter_delegate},
     ui::EndTrialUpsell,
@@ -268,6 +270,35 @@ pub fn init(cx: &mut App) {
                             panel.load_thread_from_clipboard(window, cx);
                         });
                     }
+                })
+                .register_action(|workspace, _: &StartReview, window, cx| {
+                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                        workspace.focus_panel::<AgentPanel>(window, cx);
+                        panel.update(cx, |panel, cx| {
+                            panel.start_review(window, cx);
+                        });
+                    }
+                })
+                .register_action(|workspace, _: &NextReviewFile, window, cx| {
+                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.next_review_file(window, cx);
+                        });
+                    }
+                })
+                .register_action(|workspace, _: &PrevReviewFile, window, cx| {
+                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.prev_review_file(window, cx);
+                        });
+                    }
+                })
+                .register_action(|workspace, _: &EndReview, _window, cx| {
+                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.end_review(cx);
+                        });
+                    }
                 });
         },
     )
@@ -483,6 +514,8 @@ pub struct AgentPanel {
     selected_agent: AgentType,
     show_trust_workspace_message: bool,
     last_configuration_error_telemetry: Option<String>,
+    review_session: Option<Entity<ReviewSession>>,
+    _review_session_subscription: Option<Subscription>,
 }
 
 impl AgentPanel {
@@ -762,6 +795,8 @@ impl AgentPanel {
             selected_agent: AgentType::default(),
             show_trust_workspace_message: false,
             last_configuration_error_telemetry: None,
+            review_session: None,
+            _review_session_subscription: None,
         };
 
         // Initial sync of agent servers from extensions
@@ -1475,6 +1510,83 @@ impl AgentPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    fn start_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let project = self.project.clone();
+
+        let review_session = cx.new(|cx| ReviewSession::start(workspace, project, window, cx));
+
+        let subscription =
+            cx.subscribe_in(&review_session, window, |this, session, event, window, cx| {
+                match event {
+                    ReviewSessionEvent::StatusChanged => {
+                        let is_completed =
+                            matches!(session.read(cx).status(), ReviewStatus::Completed);
+                        if is_completed {
+                            this.review_session = None;
+                            this._review_session_subscription = None;
+                        }
+                        cx.notify();
+                    }
+                    ReviewSessionEvent::FileChanged { index } => {
+                        this.open_review_file_diff(*index, window, cx);
+                    }
+                }
+            });
+
+        self.review_session = Some(review_session);
+        self._review_session_subscription = Some(subscription);
+        cx.notify();
+    }
+
+    fn next_review_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = &self.review_session {
+            session.update(cx, |session, cx| session.next(cx));
+        }
+    }
+
+    fn prev_review_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = &self.review_session {
+            session.update(cx, |session, cx| session.prev(cx));
+        }
+    }
+
+    fn end_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.review_session.take() {
+            session.update(cx, |session, cx| session.end_review(cx));
+        }
+        self._review_session_subscription = None;
+        cx.notify();
+    }
+
+    fn open_review_file_diff(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = &self.review_session else {
+            return;
+        };
+        let Some(file) = session.read(cx).ordered_files().get(index) else {
+            return;
+        };
+        let project_path = file.path.clone();
+        let workspace = self.workspace.clone();
+
+        if let Some(workspace) = workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                workspace
+                    .open_path(project_path.clone(), None, true, window, cx)
+                    .detach_and_log_err(cx);
+            });
+        }
+    }
+
+    pub fn review_session(&self) -> Option<&Entity<ReviewSession>> {
+        self.review_session.as_ref()
     }
 
     fn handle_agent_configuration_event(
@@ -3161,6 +3273,11 @@ impl Render for AgentPanel {
                 }
             }))
             .child(self.render_toolbar(window, cx))
+            .children(
+                self.review_session
+                    .as_ref()
+                    .map(|session| ReviewSessionView::new(session.clone())),
+            )
             .children(self.render_workspace_trust_message(cx))
             .children(self.render_onboarding(window, cx))
             .map(|parent| {

@@ -13,6 +13,8 @@ mod inline_assistant;
 mod inline_prompt_editor;
 mod language_model_selector;
 mod mention_set;
+pub mod review_session;
+pub(crate) mod review_session_view;
 mod profile_selector;
 mod slash_command;
 mod slash_command_picker;
@@ -149,6 +151,14 @@ actions!(
         CycleThinkingEffort,
         /// Toggles the thinking effort selector menu open or closed.
         ToggleThinkingEffortMenu,
+        /// Starts an LLM-ordered code review session in the agent panel.
+        StartReview,
+        /// Navigates to the next file in the review session.
+        NextReviewFile,
+        /// Navigates to the previous file in the review session.
+        PrevReviewFile,
+        /// Ends the current review session.
+        EndReview,
     ]
 );
 
