@@ -157,9 +157,10 @@ impl ReviewSession {
                 Ok::<_, anyhow::Error>((repo, receiver, current_branch))
             })??;
 
-        let default_branch = default_branch_receiver
-            .await??
-            .ok_or_else(|| anyhow!("Could not determine default branch"))?;
+        let default_branch = default_branch_receiver.await??.unwrap_or_else(|| {
+            log::warn!("Could not detect default branch, falling back to \"main\"");
+            SharedString::from("main")
+        });
 
         let current_branch =
             current_branch.ok_or_else(|| anyhow!("Not on a branch (detached HEAD)"))?;
